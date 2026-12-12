@@ -1,0 +1,16 @@
+# Python 3.11. Runs on Apple Silicon (MPS), CUDA or CPU. All models (SegFormer clothing parser,
+# FashionCLIP, DINOv2) load through Hugging Face transformers; no extra model packages are needed.
+# Versions are the ones the results were produced with.
+torch>=2.15.0
+transformers>=5.26.0
+numpy>=2.4.6
+pandas>=3.1.2
+pyarrow>=26.0.1
+scipy>=1.17.1
+scikit-learn>=1.9.1
+pillow>=13.0.0
+matplotlib>=3.11.2
+PyYAML>=6.0.3
+tqdm>=4.70.1
+gradio>=6.33.0      # demo (app.py)
+# notebooks: jupyter or any notebook front end (e.g. VS Code)

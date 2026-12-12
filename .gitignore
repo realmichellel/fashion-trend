@@ -1,0 +1,24 @@
+# data & outputs (large, not committed)
+data/
+outputs/
+*.tgz
+*.pt
+*.pth
+*.safetensors
+*.npy
+*.parquet
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# os / editor
+.DS_Store
+.vscode/
+.idea/
+
+# report draft (lives in Overleaf; the upload zip contains dataset photos)
+report/

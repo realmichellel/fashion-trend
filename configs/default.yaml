@@ -1,0 +1,197 @@
+# Default configuration for the fashion trend pipeline.
+# Relative paths are resolved from the repository root.
+
+paths:
+  richwear_root: data/RichWear          # extracted dataset (photos/ + metadata .txt files)
+  outputs: outputs
+
+device: auto        # auto picks the Mac GPU (mps) when available; verified identical to CPU on macOS 27
+seed: 0
+
+sample:
+  n_per_snapshot: 1667   # ~20k photos over the 12 snapshots, plus all 3,868 verified photos (nested: raising it keeps these)
+
+parse:                      # clothing-parsing model: a class for every pixel
+  model: mattmdjaga/segformer_b2_clothes   # SegFormer-B2 fine-tuned on ATR (18 classes)
+  items:                    # item name -> parser class id(s); everything else (skin, hair, background) is ignored
+    upper-clothes: [4]
+    skirt: [5]
+    pants: [6]
+    dress: [7]
+    shoes: [9, 10]          # left + right shoe merged into one item
+    bag: [16]
+    scarf: [17]
+  min_area_frac: 0.01       # ignore an item covering < 1% of the photo
+  min_component_frac: 0.1   # drop fragments < 10% of the item's largest piece
+  batch_size: 4
+  shard_size: 500           # photos per saved shard (resumable)
+
+zeroshot:                   # FashionCLIP zero-shot predictions in RichWear's own classes
+  category_template: "a photo of {}"
+  categories:               # RichWear category -> prompt text
+    Top: a blouse or knit top     # RichWear's catch-all for tops (it has no sweater/blouse classes)
+    T-Shirt: a t-shirt
+    Shirt: a button-up shirt
+    Cardigan: a cardigan
+    Blazer: a blazer
+    Sweatshirt: a sweatshirt
+    Vest: a knit vest
+    Jacket: a jacket
+    Coat: a coat
+    Dress: a dress
+    Skirt: a skirt
+    Pants: a pair of pants
+    Jeans: a pair of jeans
+    Jumpsuit: a jumpsuit
+    Kimono_Yukata: a kimono
+    Swimwear: swimwear
+    Shoes: a pair of leather loafers or oxford shoes
+    Sandals: a pair of sandals
+    Boots: a pair of boots
+    Pumps: a pair of high-heel pumps
+    Sneakers: a pair of sneakers
+    Bag: a bag
+    Scarf: a scarf
+  allowed:                  # categories each parser item may take
+    upper-clothes: [Top, T-Shirt, Shirt, Cardigan, Blazer, Sweatshirt, Vest, Jacket, Coat, Kimono_Yukata, Swimwear]
+    pants: [Pants, Jeans, Swimwear]       # RichWear has no shorts class; shorts are labeled Pants
+    skirt: [Skirt]
+    dress: [Dress, Jumpsuit, Kimono_Yukata, Swimwear]
+    shoes: [Shoes, Sandals, Boots, Pumps, Sneakers]
+    bag: [Bag]
+    scarf: [Scarf]
+  attribute_template: "a photo of {attr} {noun}"
+  noun:                     # how each item is named in color / pattern prompts
+    upper-clothes: top
+    skirt: skirt
+    pants: pants
+    dress: dress
+    shoes: shoes
+    bag: bag
+    scarf: scarf
+  colors: {Black: black, Gray: gray, White: white, Beige: beige, Orange: orange, Pink: pink, Red: red,
+           Green: green, Brown: brown, Blue: blue, Yellow: yellow, Purple: purple}
+  patterns: {Solid: plain solid-color, Striped: striped, Floral: floral, Plaid: plaid, Spotted: polka dot}
+  # Chosen on the verified VALIDATION photos (prompt search, 2026-12-06): only these two wordings
+  # beat the originals by > 0.01 AP; the originals are kept for the "untuned" comparison row.
+  untuned_categories: {Vest: a vest, Shoes: a pair of leather shoes}
+  # One-piece garments are often split by the parser (a jumpsuit -> upper-clothes + pants), so for these
+  # the photo score is max(best item score, whole-photo score). Val category mAP 0.644 -> 0.712.
+  fuse_whole: [Dress, Jumpsuit, Kimono_Yukata, Swimwear]
+  whole_photo_template: "a photo of a person wearing {}"   # whole-photo baseline (no parsing)
+
+embed:
+  models:
+    fashionclip: patrickjohncyh/fashion-clip
+    dinov2: facebook/dinov2-small
+  batch_size: 64
+  num_workers: 4
+  pad_color: [255, 255, 255]   # crops are padded to square on white (FashionCLIP's catalog style)
+
+experiments:                # zero-shot vs. linear probe vs. trained head (scripts/run_experiments.py)
+  out: outputs/experiments
+  eval_exclude: [Stockings] # zero-shot cannot predict it, 9 test photos, noisy labels miss 97% of it
+  seeds: [0, 1, 2]          # final runs repeated per seed -> mean +- std
+  steps: 4000              # update steps (same budget for every training-set size)
+  eval_every: 100           # validation mAP every 100 steps; best checkpoint kept
+  patience: 10              # stop after 10 evaluations without improvement
+  batch_size: 256
+  grid:                     # tried with seed 0, best on verified val is kept (test never used)
+    probe: {lr: [0.003, 0.01], weight_decay: [0.0, 0.001]}
+    head: {lr: [0.001, 0.0003], weight_decay: [0.01], dropout: [0.2], hidden: [256]}
+  label_curve: [0, 2500, 5000, 10000]   # noisy-labeled photos added to the 3,043 verified train photos
+  curve_model: fashionclip
+  curve_input: box         # best verified-val head input among whole/box/mask (chosen with full negatives)
+  neg_weight: 0.3          # main runs: loss weight of "not tagged" on noisy photos (weak negative); null = full negative
+  neg_weights: [0.0, 0.1, 0.3]   # tried on verified val (negw stage); 0.3 was best for all three setups
+  negw_runs: ["probe:box", "head:box", "head:mask+whole"]
+
+trends:
+  out: outputs/trends
+  # head trained on verified photos only -> it never saw the unverified photos it measures
+  model_file: head__fashionclip__mask+whole__noisy=0.pt
+  n_boot: 2000
+
+styles:                     # style discovery (scripts/run_styles.py); clusters fit on the unverified sample
+  out: outputs/trends
+  # items in more than one piece (occluded / partly hidden) form "fragment" clusters instead of styles,
+  # so only single-piece items are clustered; shoes are left out (a pair is always two pieces and the crop
+  # mostly shows the stance; shoe types are RichWear labels already)
+  item_types: [upper-clothes, pants, skirt, dress, bag]
+  max_fragments: 1
+  # k = the largest candidate whose clusters k-means finds again from other random starts
+  # (mean adjusted Rand index between 3 seeds >= stability_threshold)
+  k_candidates: [4, 5, 6, 8, 10, 12]
+  outfit_k_candidates: [4, 6, 8, 10, 12]
+  stability_threshold: 0.9
+  n_init: 4
+  n_boot: 2000
+  min_gender_weight: 0.1    # item styles: a gender with < 10% of a type's items (men's skirts) is left out
+  # words used to name clusters ("a photo of {color} {noun}", "a photo of {shape}")
+  colors: [black, white, gray, beige, brown, navy, blue, light blue, red, pink, yellow, green, khaki, orange, purple, cream, denim]
+  shapes:
+    upper-clothes: [t-shirt, long-sleeve t-shirt, button-up shirt, blouse, knit sweater, turtleneck sweater, hoodie, sweatshirt,
+                    cardigan, denim jacket, leather jacket, trench coat, wool coat, puffer jacket, blazer, knit vest, camisole,
+                    oversized shirt, striped top, fleece jacket]
+    pants: [wide-leg pants, skinny jeans, straight-leg jeans, cropped pants, jogger pants, cargo pants, pleated trousers,
+            slim slacks, shorts, leggings, culottes, flared pants, wide denim jeans]
+    skirt: [long pleated skirt, mini skirt, midi skirt, denim skirt, pencil skirt, flared skirt, tulle skirt, long straight skirt,
+            plaid skirt, floral skirt]
+    dress: [long dress, mini dress, shirt dress, knit dress, slip dress, sleeveless dress, floral dress, pinafore dress, overalls,
+            jumpsuit, kimono]
+    shoes: [white sneakers, black sneakers, chunky sneakers, loafers, ankle boots, knee-high boots, flat sandals, platform sandals,
+            pumps, ballet flats, mules, slip-on shoes]
+    bag: [tote bag, shoulder bag, backpack, crossbody bag, clutch, basket bag, waist bag, handbag, canvas tote bag, chain bag]
+  outfit_styles: [casual, minimalist, streetwear, feminine, office, sporty, layered, monochrome, outdoor, vintage, preppy,
+                  oversized, summer, winter]
+  outfit_colors: [black and white, earth tones, beige and brown, navy and white, gray, pastel colors, bright colors, all black,
+                  blue denim, red, green, white]
+  # Names given by inspecting examples of each cluster (montages in notebooks/trend_results.ipynb); the
+  # automatic FashionCLIP names are kept in style_info.parquet ("auto_name") but were often wrong.
+  # Ids depend on the data and the settings above: re-check the montages if either changes.
+  names:
+    upper-clothes:0: jackets (denim, work, blouson)
+    upper-clothes:1: partly hidden tops
+    upper-clothes:2: long coats and long cardigans
+    upper-clothes:3: plain blouses and short tops
+    upper-clothes:4: knit sweaters and cardigans
+    upper-clothes:5: graphic tees and logo sweatshirts
+    pants:0: black slim pants
+    pants:1: black skinny pants
+    pants:2: blue jeans
+    pants:3: dark straight trousers
+    pants:4: khaki and olive chinos / cargo pants
+    pants:5: light-colored wide trousers
+    pants:6: shorts
+    pants:7: partly hidden pants
+    skirt:0: dark A-line skirts
+    skirt:1: light-colored long skirts
+    skirt:2: pleated and flared midi skirts
+    skirt:3: floral and dotted skirts
+    skirt:4: partly hidden skirts
+    skirt:5: partly hidden short skirts
+    skirt:6: short flared skirts
+    skirt:7: plaid and check skirts
+    dress:0: long light-colored dresses
+    dress:1: floral and patterned dresses
+    dress:2: partly hidden dark dresses
+    dress:3: dresses under outerwear
+    dress:4: dark dresses
+    dress:5: dress fragments
+    bag:0: dark leather shoulder bags
+    bag:1: mixed, partly hidden bags
+    bag:2: tote and shopper bags
+    bag:3: black backpacks and dark bags
+    bag:4: structured leather handbags
+    bag:5: basket bags
+    outfit:0: dark casual (jacket and slim pants)
+    outfit:1: dresses and long skirts
+    outfit:2: sporty streetwear
+    outfit:3: long-coat looks
+    outfit:4: blouse with skirt or trousers
+    outfit:5: broken outfit masks
+    outfit:6: relaxed trousers and tops
+    outfit:7: slim jeans and tops
+  # clusters that show parser artefacts (items cut off by arms, bags or other garments) rather than a style:
+  # kept in the outputs, left out of the style-trend figures and tables
+  artifacts: [upper-clothes:1, pants:7, skirt:4, skirt:5, dress:2, dress:3, dress:5, bag:1, outfit:5]
